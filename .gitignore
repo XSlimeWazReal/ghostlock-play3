@@ -1,0 +1,15 @@
+# Runtime logs (can be large and contain device-specific data)
+logs/
+tmp-dev/
+*.log
+
+# Build intermediates; only the two prebuilt payloads used by the Termux/USB
+# flow are tracked for convenience (rebuildable with scripts/build.sh).
+build/*
+!build/ionstack_preload.so
+!build/ionstack_perf_target
+*.o
+*.d
+.cache/
+__pycache__/
+.DS_Store
