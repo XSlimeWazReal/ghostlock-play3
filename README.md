@@ -44,6 +44,8 @@ scripts/lib.sh         设备检查 / 进度过滤 / root 检查
 scripts/ionx-su        termux-sudo 兼容 shim（环境/fd/PTY）
 scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx
 scripts/setup_termux_su.sh    Termux 端把普通 su 接到 ionx-su
+scripts/setup_swap.sh         root 侧幂等启用 /data/swapfile
+scripts/activate_swap.sh      Termux 侧 watcher（可挂 tmux service）
 scripts/upgrade_su_daemon.sh  Termux 端热升级 su daemon（保留当前 root）
 scripts/upgrade_su_in_shell.sh 设备端 root 升级脚本
 prebuilt/ionx          新 su 客户端/daemon 独立二进制（热升级用）
@@ -322,6 +324,49 @@ sudo htop
 
 注意：如果旧 `ll_root_child`/daemon 已经不在（设备重启、崩溃或旧 root 失效），
 热升级不适用；先按前面的默认模式重新 root。
+
+## 传统 swap 自动激活（挂到 tmux services）
+
+`scripts/setup_swap.sh` 以 root 幂等启用 `/data/swapfile`：已存在就复用、
+不重新 `dd`、不重新格式化（检测 swap signature）；直接文件 `swapon` 失败时
+自动退回 loop 设备；不加 `-p`，所以按自动优先级排在 zram0 之后。
+
+`scripts/activate_swap.sh` 是 Termux 侧 watcher：等待 `~/ionx` 的 root
+daemon 出现，然后以 root 执行 `setup_swap.sh`，之后每 30 秒复查并保持运行，
+适合作为 tmux service。
+
+```bash
+cd ~/ghostlock-play3
+git pull
+
+# 在 ~/services.yaml 里加（缩进与现有服务一致）：
+#  - name: swap
+#    dir: ~/
+#    cmd: ~/ghostlock-play3/scripts/activate_swap.sh
+
+./restart-tmux.sh swap        # 或 ./restart-tmux.sh 全量重启
+tail -f ~/swap-activate.log
+```
+
+说明：
+
+- 当前设备已有 6 GiB 的 `/data/swapfile`，脚本会原样复用；直接 `swapon`
+  成功时不会动它。
+- 如果文件不存在，默认按 `SWAP_SIZE_MB=2048` 创建；要 6 GiB 可先手动
+  `SWAP_SIZE_MB=6144` 或沿用已有文件。
+- 这是运行时 root：设备重启后 watcher 会继续等待，直到重新执行 exploit
+  获得 root 后才会把 swapfile 激活；zram0 仍由系统启动时配置。
+- watcher 依赖新版 `~/ionx` 的 `--status`；如果 `~/ionx` 还是旧客户端，
+  先运行 `scripts/setup_termux_sudo.sh` 或热升级。
+- 验证：
+
+```bash
+sudo swapon --show
+free -h
+```
+
+`swapon --show` 应看到 zram0 的 PRIO 是 `-2`，`/data/swapfile`（或 loop
+设备）是 `-3`，即 zram 先用、磁盘 swap 作为整层溢出。
 
 ## 进度和“成功”的标志
 
