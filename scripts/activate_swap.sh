@@ -11,12 +11,21 @@ ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 IONX=${IONX:-$HOME/ionx}
 ROOT_SCRIPT="$ROOT_DIR/scripts/setup_swap.sh"
 LOG="$HOME/swap-activate.log"
+LOCK="$HOME/.swap-activate.lock"
 
 log() {
   printf '[%s] %s\n' "$(date '+%F %T')" "$*" | tee -a "$LOG"
 }
 
 [ -r "$ROOT_SCRIPT" ] || { log "missing $ROOT_SCRIPT"; exit 1; }
+
+# Only one watcher may poll/activate at a time.  A short wait lets a tmux
+# restart or a concurrent manual invocation settle.
+exec 8>"$LOCK" || { log "cannot open $LOCK"; exit 1; }
+if ! flock -w 5 8; then
+  log "another activate_swap.sh is already running; exiting"
+  exit 0
+fi
 
 log "waiting for ionx root daemon..."
 active=0
@@ -31,7 +40,7 @@ while true; do
   fi
 
   if [ "$root" = 1 ]; then
-    if out=$("$IONX" --status -c "sh '$ROOT_SCRIPT'" 2>&1); then
+    if out=$(timeout 120 "$IONX" --status -c "sh '$ROOT_SCRIPT'" 2>&1); then
       if [ "$active" = 0 ]; then
         log "traditional swap active"
       fi

@@ -335,6 +335,15 @@ sudo htop
 daemon 出现，然后以 root 执行 `setup_swap.sh`，之后每 30 秒复查并保持运行，
 适合作为 tmux service。
 
+重复运行的保护：
+
+- watcher 用 `flock ~/.swap-activate.lock` 做单实例；重复启动会等待 5 秒后
+  退出，不会产生多个轮询器；
+- root 侧 `setup_swap.sh` 用 `flock /data/local/tmp/ionx-swap.lock` 串行化；
+- 已 active（直接文件或 loop）直接返回，不重新 `dd`/`mkswap`；
+- 直接 `swapon` 失败后会重新检查 active/loop，确认不是并发已激活后才走
+  loop 回退；loop 分支也不再执行 `mkswap`。
+
 ```bash
 cd ~/ghostlock-play3
 git pull
