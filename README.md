@@ -43,6 +43,7 @@ scripts/enable_adb_tcp.sh  当前 root 下设置 persist.adb.tcp.port=5555
 scripts/lib.sh         设备检查 / 进度过滤 / root 检查
 scripts/ionx-su        termux-sudo 兼容 shim（环境/fd/PTY）
 scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx
+scripts/setup_termux_su.sh    Termux 端把普通 su 接到 ionx-su
 scripts/upgrade_su_daemon.sh  Termux 端热升级 su daemon（保留当前 root）
 scripts/upgrade_su_in_shell.sh 设备端 root 升级脚本
 prebuilt/ionx          新 su 客户端/daemon 独立二进制（热升级用）
@@ -218,9 +219,9 @@ termux-sudo（[agnostic-apollo/sudo](https://github.com/agnostic-apollo/sudo)）
 前提：先用**默认模式**成功 root（`scripts/run_termux.sh`，不要 `--fast`），
 root daemon 正在运行；Termux 已 `pkg install sudo`。
 
-这套 PTY/sudo 集成需要用本仓库的新 build 重新 root 后才会部署到设备（旧
-root 中的 su daemon 仍是旧客户端）；首次真机验证以 `sudo id`、`sudo htop`
-为准。
+这套 PTY/sudo 集成需要把新 su 部署到设备：如果当前已有旧 runtime root，
+可用后面的“热升级”不重启替换；否则用新 build 重新 root。首次真机验证以
+`sudo id`、`sudo htop` 为准。
 
 ```bash
 cd ~/ghostlock-play3
@@ -262,6 +263,36 @@ sudo htop
   `sudo grep Cpus_allowed_list /proc/self/status` 确认（应为 `0-7` 或设备实际
   的核列表）。如果 htop 仍慢，再检查 htop 自己的刷新间隔/config（例如
   `sudo htop -d 5`、root 的 `$HOME/.config/htop/htoprc` 里的 `delay`）。
+
+## Termux 普通 `su`
+
+Termux 自带的 `su` 是 `termux-tools` 的一个小 wrapper，只会在
+`/debug_ramdisk/su`、`/system/bin/su`、`/system/xbin/su`、`/su/bin/su`
+等固定路径里找 su，不会找 ionx，所以直接运行会报
+`No su program found on this device`。可以把同一个 `ionx-su` shim 装成
+普通 `su`：
+
+```bash
+cd ~/ghostlock-play3
+git pull
+scripts/setup_termux_sudo.sh   # 如果 ~/ionx / ionx-su 还不是新版
+scripts/setup_termux_su.sh
+su
+su -c 'id'
+su -s /data/data/com.termux/files/usr/bin/bash
+su -m -c 'echo $PATH'          # -m/-p 保留 Termux 环境
+```
+
+`setup_termux_su.sh` 会把 `$PREFIX/bin/su` 换成指向
+`~/.local/bin/ionx-su` 的链接，原 Termux su 脚本备份为
+`$PREFIX/bin/su.termux-backup`。`pkg upgrade` 若把它还原，重新运行本脚本
+即可。
+
+shim 支持 `-c`、`-l/--login/-`、`-s/--shell`、`-m/-p`、
+`--mount-master` 和 `--interactive`，TTY 下自动 PTY；所以交互式 `su` 和
+`su -c htop` 都能用。默认 shell 是 `/system/bin/sh`，要 Termux bash 用
+`-s`；不带 `-m` 时环境会重置为 root daemon 的系统环境（和普通 su 类似），
+要 Termux 环境就用 `su -m`。
 
 ## 从旧 su daemon 热升级（保留当前 root，不重跑 exploit）
 

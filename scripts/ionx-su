@@ -19,6 +19,7 @@ set -u
 IONX="${IONX:-$HOME/ionx}"
 PTY=0
 PRESERVE=0
+LOGIN=0
 SHELL_PATH="/system/bin/sh"
 HAVE_C=0
 SHELL_ARGS=()
@@ -33,6 +34,7 @@ Options:
   --preserve-environment, -m, -p
                                 preserve the caller's environment
   --mount-master, -mm           accepted (no-op)
+  --login, -l, -                use the selected shell as a login shell
 EOF
 }
 
@@ -51,6 +53,10 @@ while [ $# -gt 0 ]; do
       ;;
     --preserve-environment|-m|-p)
       PRESERVE=1
+      shift
+      ;;
+    --login|-l|-)
+      LOGIN=1
       shift
       ;;
     --interactive|-i)
@@ -90,11 +96,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Use a PTY automatically for terminal commands.  We intentionally do not
-# advertise --interactive in --help, so termux-sudo does not add it to its
-# internal captured commands; those stay on pipes, while "sudo htop" gets a
-# real terminal.
-if [ "$HAVE_C" = 1 ] && [ -t 0 ] && [ -t 1 ]; then
+# Use a PTY automatically for terminal commands (including interactive "su").
+# We intentionally do not advertise --interactive in --help, so termux-sudo
+# does not add it to its internal captured commands; those stay on pipes,
+# while "sudo htop" and interactive "su" get a real terminal.
+if [ -t 0 ] && [ -t 1 ]; then
   PTY=1
 fi
 
@@ -177,9 +183,17 @@ if [ "$HAVE_C" = 1 ]; then
     fi
     command_line+="${SHELL_ARGS[$i]}"
   done
-  CMD+="exec $(quote "$SHELL_PATH") -c $(quote "$command_line")"$'\n'
+  if [ "$LOGIN" = 1 ]; then
+    CMD+="exec $(quote "$SHELL_PATH") -l -c $(quote "$command_line")"$'\n'
+  else
+    CMD+="exec $(quote "$SHELL_PATH") -c $(quote "$command_line")"$'\n'
+  fi
 else
-  CMD+="exec $(quote "$SHELL_PATH") -i"$'\n'
+  if [ "$LOGIN" = 1 ]; then
+    CMD+="exec $(quote "$SHELL_PATH") -l -i"$'\n'
+  else
+    CMD+="exec $(quote "$SHELL_PATH") -i"$'\n'
+  fi
 fi
 
 if [ "$PTY" = 1 ]; then
