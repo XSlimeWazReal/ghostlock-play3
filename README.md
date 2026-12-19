@@ -255,6 +255,13 @@ sudo htop
 - termux-sudo 通过 help 输出是否含 `--interactive` 来决定是否给 `-c` 分配
   PTY；shim 故意不列出它，避免包对内部捕获命令也强制 PTY；shim 自己按
   stdin/stdout 是否 TTY 自动开启。
+- `exploit` 的 KernelSnitch 会调用 `pin_to_core(0)`；从旧 daemon/root child
+  继承出来的 su 进程可能一直只在 CPU 0 上运行（表现为 core 0 占满、TUI
+  刷新很慢）。当前 `prebuilt/ionx` 在 daemon、每个 per-connection 子进程、
+  命令子进程和客户端启动时都会把 CPU affinity 重置为所有在线核。热升级后可用
+  `sudo grep Cpus_allowed_list /proc/self/status` 确认（应为 `0-7` 或设备实际
+  的核列表）。如果 htop 仍慢，再检查 htop 自己的刷新间隔/config（例如
+  `sudo htop -d 5`、root 的 `$HOME/.config/htop/htoprc` 里的 `delay`）。
 
 ## 从旧 su daemon 热升级（保留当前 root，不重跑 exploit）
 

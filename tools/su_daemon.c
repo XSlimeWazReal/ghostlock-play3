@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,6 +25,19 @@
 #define SOCK_PATH "/data/local/tmp/.ionxsock"
 #define LOG_PATH "/data/local/tmp/.ionxlog"
 #define MAX_CMD_LEN (1024U * 1024U)
+
+static void reset_cpu_affinity(void) {
+  long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+  if (ncpu < 1) {
+    ncpu = 1;
+  }
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  for (long i = 0; i < ncpu; i++) {
+    CPU_SET((int)i, &set);
+  }
+  (void)sched_setaffinity(0, sizeof(set), &set);
+}
 
 static void set_root_env(void) {
   setenv("PATH",
@@ -299,6 +313,7 @@ static int read_status_output(int fd) {
 }
 
 static int client_main(int argc, char **argv) {
+  reset_cpu_affinity();
   if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
     printf("ionx-pty\n");
     return 0;
@@ -391,6 +406,7 @@ static int client_main(int argc, char **argv) {
 static void exec_command_client(int conn, const char *cmd, int send_status) {
   pid_t pid = fork();
   if (pid == 0) {
+    reset_cpu_affinity();
     dup2(conn, STDIN_FILENO);
     dup2(conn, STDOUT_FILENO);
     dup2(conn, STDERR_FILENO);
@@ -448,6 +464,7 @@ static void exec_interactive_client(int conn) {
 
   pid_t pid = fork();
   if (pid == 0) {
+    reset_cpu_affinity();
     setsid();
     int slave = open(slave_name, O_RDWR | O_NOCTTY);
     if (slave < 0) {
@@ -493,6 +510,7 @@ static void exec_pty_command(int conn, const char *cmd, uint32_t rows,
 
   pid_t pid = fork();
   if (pid == 0) {
+    reset_cpu_affinity();
     setsid();
     int slave = open(slave_name, O_RDWR | O_NOCTTY);
     if (slave < 0) {
@@ -521,6 +539,7 @@ static void exec_pty_command(int conn, const char *cmd, uint32_t rows,
 }
 
 static void serve_one(int conn) {
+  reset_cpu_affinity();
   char mode = 0;
   if (!read_full(conn, &mode, 1)) {
     return;
@@ -559,6 +578,7 @@ static void serve_one(int conn) {
 }
 
 static int daemon_main(void) {
+  reset_cpu_affinity();
   signal(SIGPIPE, SIG_IGN);
   set_root_env();
 
