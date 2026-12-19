@@ -274,9 +274,9 @@ sudo htop
 - 校验仓库里的 `prebuilt/ionx`（新 PTY 客户端/daemon）；
 - 通过本地 adb 或旧 root shell 把新二进制放到
   `/data/local/tmp/ionx.new`；
-- 以 root 运行 `scripts/upgrade_su_in_shell.sh`：只识别并停止旧的 root
-  `ionx --daemon*` listener（comm `ionx`、uid 0、cmdline 含 `--daemon`、
-  父进程不是 `ionx`），**不会 kill `ll_root_child`**；
+- 以 root 运行 `scripts/upgrade_su_in_shell.sh`：从本次升级命令自己的进程
+  祖先链里找到 per-connection 的 `ionx` 子进程，并停止它的父进程（即当前
+  daemon listener）；**不会按 cmdline 猜，也不会 kill `ll_root_child`**；
 - 原子替换 `/data/local/tmp/.ionx`，再以 `--daemonize` 启动新 daemon；
 - 用旧客户端的 C 模式验证新 daemon 仍返回 `uid=0(root)`。
 
