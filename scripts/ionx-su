@@ -1,0 +1,195 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 yoyicue
+#
+# su-compatible shim for the ionx root daemon.
+# Intended for termux-sudo (agnostic-apollo/sudo) via
+# ~/.config/sudo/sudo.config:
+#   SUDO__SU_PATH="$HOME/.local/bin/ionx-su"
+#   SUDO__SU_SKIP_OPTIONS_CHECK=1
+#
+# termux-sudo passes:
+#   su [--mount-master] --preserve-environment --shell <shell> -c <args...>
+# The command line after -c is executed by <shell>.  termux-sudo writes the
+# actual path command to a process-substitution fd and appends that fd path to
+# the shell args; the daemon cannot inherit the caller's fds, so this shim
+# materializes those fds under $HOME and replaces the paths.
+set -u
+
+IONX="${IONX:-$HOME/ionx}"
+PTY=0
+PRESERVE=0
+SHELL_PATH="/system/bin/sh"
+HAVE_C=0
+SHELL_ARGS=()
+
+usage() {
+  cat <<'EOF'
+Usage: su [options] [--] [user [argument...]]
+
+Options:
+  -c <command...>               pass -c and the command line to SHELL
+  --shell <shell>, -s <shell>   use SHELL (default: /system/bin/sh)
+  --preserve-environment, -m, -p
+                                preserve the caller's environment
+  --mount-master, -mm           accepted (no-op)
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -v|--version)
+      echo "ionx-su 1.0"
+      exit 0
+      ;;
+    --mount-master|-mm)
+      shift
+      ;;
+    --preserve-environment|-m|-p)
+      PRESERVE=1
+      shift
+      ;;
+    --interactive|-i)
+      PTY=1
+      shift
+      ;;
+    --shell|-s)
+      if [ $# -lt 2 ]; then
+        echo "su: $1 requires an argument" >&2
+        exit 2
+      fi
+      SHELL_PATH=$2
+      shift 2
+      ;;
+    --)
+      shift
+      SHELL_ARGS+=("$@")
+      break
+      ;;
+    -c)
+      HAVE_C=1
+      SHELL_ARGS+=("$@")
+      break
+      ;;
+    -*)
+      # Unknown su option: stop parsing and pass the rest to the shell.
+      SHELL_ARGS+=("$@")
+      break
+      ;;
+    *)
+      # Accept the common user argument forms; otherwise pass it through.
+      case "$1" in
+        root|0|shell|2000) shift ;;
+        *) SHELL_ARGS+=("$@"); break ;;
+      esac
+      ;;
+  esac
+done
+
+# Use a PTY automatically for terminal commands.  We intentionally do not
+# advertise --interactive in --help, so termux-sudo does not add it to its
+# internal captured commands; those stay on pipes, while "sudo htop" gets a
+# real terminal.
+if [ "$HAVE_C" = 1 ] && [ -t 0 ] && [ -t 1 ]; then
+  PTY=1
+fi
+
+if [ ! -x "$IONX" ]; then
+  echo "ionx-su: client not executable: $IONX" >&2
+  exit 127
+fi
+
+TMPROOT=""
+cleanup() {
+  if [ -n "$TMPROOT" ] && [ -d "$TMPROOT" ]; then
+    rm -rf -- "$TMPROOT"
+  fi
+}
+trap cleanup EXIT
+
+# Materialize inherited fd paths before forwarding the command to the daemon.
+if [ ${#SHELL_ARGS[@]} -gt 0 ]; then
+  NEW_ARGS=()
+  counter=0
+  declare -A FD_MAP=()
+  for arg in "${SHELL_ARGS[@]}"; do
+    while [[ "$arg" =~ (/dev/fd/[0-9]+|/proc/self/fd/[0-9]+|/proc/[0-9]+/fd/[0-9]+) ]]; do
+      fdpath=${BASH_REMATCH[1]}
+      if [ -z "${FD_MAP[$fdpath]+x}" ]; then
+        if [ -z "$TMPROOT" ]; then
+          TMPROOT=$(mktemp -d "$HOME/.ionx-su.XXXXXX") || {
+            echo "ionx-su: mktemp failed" >&2
+            exit 1
+          }
+        fi
+        counter=$((counter + 1))
+        fd_file="$TMPROOT/fd.$counter"
+        if cat -- "$fdpath" > "$fd_file" 2>/dev/null; then
+          FD_MAP[$fdpath]=$fd_file
+        else
+          echo "ionx-su: cannot read fd path $fdpath" >&2
+          exit 1
+        fi
+      fi
+      arg=${arg//"$fdpath"/"${FD_MAP[$fdpath]}"}
+    done
+    NEW_ARGS+=("$arg")
+  done
+  SHELL_ARGS=("${NEW_ARGS[@]}")
+fi
+
+quote() {
+  local s=$1
+  printf "'%s'" "${s//\'/\'\\\'\'}"
+}
+
+CMD=""
+if [ "$PRESERVE" = 1 ]; then
+  # Forward valid environment names; skip shell-internal variables.
+  while IFS= read -r -d '' kv; do
+    name=${kv%%=*}
+    val=${kv#*=}
+    [[ "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "$name" in
+      IFS|PWD|OLDPWD|SHLVL|_|BASH|BASHOPTS|SHELLOPTS|EUID|UID|PPID|RANDOM|SECONDS|LINENO|FUNCNAME|BASH_SOURCE|BASH_LINENO|BASH_ARGV|BASH_ARGC|BASH_COMMAND|BASH_SUBSHELL|BASH_VERSINFO|BASH_VERSION|MACHTYPE|HOSTTYPE|OSTYPE|GROUPS|DIRSTACK|PIPESTATUS|COMP_*)
+        continue
+        ;;
+    esac
+    CMD+="export $name=$(quote "$val");"$'\n'
+  done < <(env -0)
+fi
+
+if [ -n "${PWD:-}" ]; then
+  CMD+="cd -- $(quote "$PWD") 2>/dev/null || true;"$'\n'
+fi
+
+if [ "$HAVE_C" = 1 ]; then
+  # termux-sudo expands its pre-command script through this position, so join
+  # the words after "-c" back into one shell command line.
+  command_line=""
+  for ((i = 1; i < ${#SHELL_ARGS[@]}; i++)); do
+    if [ "$i" -gt 1 ]; then
+      command_line+=" "
+    fi
+    command_line+="${SHELL_ARGS[$i]}"
+  done
+  CMD+="exec $(quote "$SHELL_PATH") -c $(quote "$command_line")"$'\n'
+else
+  CMD+="exec $(quote "$SHELL_PATH") -i"$'\n'
+fi
+
+if [ "$PTY" = 1 ]; then
+  "$IONX" -t -c "$CMD"
+  rc=$?
+else
+  "$IONX" --status -c "$CMD"
+  rc=$?
+fi
+
+cleanup
+trap - EXIT
+exit "$rc"

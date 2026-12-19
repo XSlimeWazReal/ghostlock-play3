@@ -41,6 +41,8 @@ scripts/run_usb.sh     主机端 USB 运行 + 实时进度过滤
 scripts/run_termux.sh  Termux 端运行（走本地 adb shell）
 scripts/enable_adb_tcp.sh  当前 root 下设置 persist.adb.tcp.port=5555
 scripts/lib.sh         设备检查 / 进度过滤 / root 检查
+scripts/ionx-su        termux-sudo 兼容 shim（环境/fd/PTY）
+scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx
 usb_watchdog.sh        可选的 USB/adb 掉线自动恢复（在主机跑）
 logs/                  每次运行的完整日志
 ```
@@ -200,6 +202,54 @@ adb shell '/data/local/tmp/.ionx -c "cp /data/local/tmp/.ionx /data/data/com.ter
 ```
 
 Termux 的 UID 可能随安装方式变化，以 `stat -c %u /data/data/com.termux` 为准。
+
+## Termux sudo / htop 集成（需要先成功 root）
+
+`ionx` 现已支持 PTY 命令模式（`ionx -t -c ...`）、退出码返回
+（`ionx --status -c ...`）和客户端 raw mode；`scripts/ionx-su` 是
+termux-sudo（[agnostic-apollo/sudo](https://github.com/agnostic-apollo/sudo)）
+兼容 shim。
+
+前提：先用**默认模式**成功 root（`scripts/run_termux.sh`，不要 `--fast`），
+root daemon 正在运行；Termux 已 `pkg install sudo`。
+
+这套 PTY/sudo 集成需要用本仓库的新 build 重新 root 后才会部署到设备（旧
+root 中的 su daemon 仍是旧客户端）；首次真机验证以 `sudo id`、`sudo htop`
+为准。
+
+```bash
+cd ~/ghostlock-play3
+git pull
+scripts/setup_termux_sudo.sh
+sudo id
+sudo htop
+```
+
+`setup_termux_sudo.sh` 会：
+
+- 通过当前 root daemon 把 `/data/local/tmp/.ionx`（新客户端）复制成 `~/ionx`；
+- 安装 `~/.local/bin/ionx-su`；
+- 在 `~/.config/sudo/sudo.config` 设置
+  `SUDO__SU_PATH="$HOME/.local/bin/ionx-su"` 和
+  `SUDO__SU_SKIP_OPTIONS_CHECK=1`；如果已有 config 会先备份，若已有
+  `SUDO__SU_PATH` 则只警告、不覆盖。
+
+实现说明：
+
+- termux-sudo 要 Magisk 风格 su（`--shell`、`--preserve-environment`、
+  `--mount-master`、`-c`），并把路径命令写到 process-substitution fd
+  （`/dev/fd/N` 等）。shim 解析选项，把调用者环境、cwd 和命令交给 root
+  daemon；daemon 不继承调用者 fd，所以 shim 会把 fd 内容落到 `$HOME` 下的
+  临时文件并替换参数。
+- termux-sudo 的内部命令 stdout 不是 TTY，shim 走 `--status` 管道模式并返回
+  真实 exit code；最终 `sudo htop` 的 stdin/stdout 都是 TTY，shim 自动使用
+  `ionx -t -c` 的 PTY 模式（客户端 raw mode + 初始窗口大小）。
+- 不改 `/su/bin`、`/system` 或系统路径；只改 Termux 用户目录。
+- 局限：PTY 模式暂不返回 exit code；窗口大小只在启动时传一次（不支持运行中
+  resize）；如果 sudo 包改用不同的 su 调用方式，需要相应调整 shim。
+- termux-sudo 通过 help 输出是否含 `--interactive` 来决定是否给 `-c` 分配
+  PTY；shim 故意不列出它，避免包对内部捕获命令也强制 PTY；shim 自己按
+  stdin/stdout 是否 TTY 自动开启。
 
 ## 进度和“成功”的标志
 

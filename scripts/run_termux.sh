@@ -89,3 +89,4 @@ fi
 push_payload "$BUILD_DIR"
 run_and_check_root termux "$MODE"
 echo "Termux client: ~/ionx (if copied) or: adb -s $target shell /data/local/tmp/.ionx"
+echo "sudo/htop: run scripts/setup_termux_sudo.sh after root (see README)"

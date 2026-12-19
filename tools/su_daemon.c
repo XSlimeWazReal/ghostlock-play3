@@ -23,6 +23,7 @@
 
 #define SOCK_PATH "/data/local/tmp/.ionxsock"
 #define LOG_PATH "/data/local/tmp/.ionxlog"
+#define MAX_CMD_LEN (1024U * 1024U)
 
 static void set_root_env(void) {
   setenv("PATH",
@@ -148,15 +149,215 @@ static int pump_pair(int a, int b) {
   return 0;
 }
 
+static int write_best(int fd, const void *buf, size_t len) {
+  const char *p = (const char *)buf;
+  while (len) {
+    ssize_t n = write(fd, p, len);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      return -1;
+    }
+    p += n;
+    len -= (size_t)n;
+  }
+  return 0;
+}
+
+static int tty_enter_raw(struct termios *saved) {
+  if (!isatty(STDIN_FILENO)) {
+    return 0;
+  }
+  if (tcgetattr(STDIN_FILENO, saved) != 0) {
+    return 0;
+  }
+  struct termios raw = *saved;
+  cfmakeraw(&raw);
+  if (tcsetattr(STDIN_FILENO, TCSANOW, &raw) != 0) {
+    return 0;
+  }
+  return 1;
+}
+
+static void tty_restore(const struct termios *saved, int raw) {
+  if (raw) {
+    (void)tcsetattr(STDIN_FILENO, TCSANOW, saved);
+  }
+}
+
+static void tty_winsize(uint32_t *rows, uint32_t *cols) {
+  struct winsize ws;
+  memset(&ws, 0, sizeof(ws));
+  if (isatty(STDIN_FILENO)) {
+    (void)ioctl(STDIN_FILENO, TIOCGWINSZ, &ws);
+  }
+  *rows = ws.ws_row ? (uint32_t)ws.ws_row : 24U;
+  *cols = ws.ws_col ? (uint32_t)ws.ws_col : 80U;
+}
+
+static int pump_tty(int in_fd, int out_fd, int sock) {
+  char buf[4096];
+  int in_open = 1;
+  int sock_open = 1;
+  while (in_open || sock_open) {
+    struct pollfd pfd[2];
+    int nfd = 0;
+    if (in_open) {
+      pfd[nfd].fd = in_fd;
+      pfd[nfd].events = POLLIN;
+      nfd++;
+    }
+    if (sock_open) {
+      pfd[nfd].fd = sock;
+      pfd[nfd].events = POLLIN;
+      nfd++;
+    }
+    int pr = poll(pfd, (nfds_t)nfd, -1);
+    if (pr < 0 && errno == EINTR) {
+      continue;
+    }
+    if (pr < 0) {
+      break;
+    }
+    int idx = 0;
+    if (in_open) {
+      short re = pfd[idx++].revents;
+      if (re & POLLIN) {
+        ssize_t n = read(in_fd, buf, sizeof(buf));
+        if (n > 0) {
+          if (write_best(sock, buf, (size_t)n) != 0) {
+            break;
+          }
+        } else {
+          in_open = 0;
+          (void)shutdown(sock, SHUT_WR);
+        }
+      } else if (re & (POLLHUP | POLLERR | POLLNVAL)) {
+        in_open = 0;
+        (void)shutdown(sock, SHUT_WR);
+      }
+    }
+    if (sock_open) {
+      short re = pfd[idx++].revents;
+      if (re & POLLIN) {
+        ssize_t n = read(sock, buf, sizeof(buf));
+        if (n > 0) {
+          if (write_best(out_fd, buf, (size_t)n) != 0) {
+            break;
+          }
+        } else {
+          sock_open = 0;
+        }
+      } else if (re & (POLLHUP | POLLERR | POLLNVAL)) {
+        sock_open = 0;
+      }
+    }
+    if (!sock_open) {
+      break;
+    }
+  }
+  return 0;
+}
+
+static int read_status_output(int fd) {
+  unsigned char carry[4];
+  size_t clen = 0;
+  unsigned char buf[4096];
+  for (;;) {
+    ssize_t n = read(fd, buf, sizeof(buf));
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      break;
+    }
+    unsigned char comb[4 + 4096];
+    memcpy(comb, carry, clen);
+    memcpy(comb + clen, buf, (size_t)n);
+    size_t total = clen + (size_t)n;
+    if (total > 4) {
+      xwrite(STDOUT_FILENO, comb, total - 4);
+    }
+    if (total >= 4) {
+      memcpy(carry, comb + total - 4, 4);
+      clen = 4;
+    } else {
+      memcpy(carry, comb, total);
+      clen = total;
+    }
+  }
+  if (clen < 4) {
+    if (clen) {
+      xwrite(STDOUT_FILENO, carry, clen);
+    }
+    return 1;
+  }
+  uint32_t code = 0;
+  memcpy(&code, carry, sizeof(code));
+  return (int)(code & 0xffU);
+}
+
 static int client_main(int argc, char **argv) {
+  if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+    printf("ionx-pty\n");
+    return 0;
+  }
+
   int fd = connect_daemon();
   if (fd < 0) {
     return 127;
   }
 
+  if (argc >= 4 &&
+      (strcmp(argv[1], "-t") == 0 || strcmp(argv[1], "--pty") == 0) &&
+      strcmp(argv[2], "-c") == 0) {
+    uint32_t len = (uint32_t)strlen(argv[3]);
+    if (len > MAX_CMD_LEN) {
+      close(fd);
+      return 2;
+    }
+    uint32_t rows = 0;
+    uint32_t cols = 0;
+    tty_winsize(&rows, &cols);
+    struct termios saved;
+    int raw = tty_enter_raw(&saved);
+    char mode = 'P';
+    xwrite(fd, &mode, 1);
+    xwrite(fd, &rows, sizeof(rows));
+    xwrite(fd, &cols, sizeof(cols));
+    xwrite(fd, &len, sizeof(len));
+    xwrite(fd, argv[3], len);
+    int rc = pump_tty(STDIN_FILENO, STDOUT_FILENO, fd);
+    tty_restore(&saved, raw);
+    close(fd);
+    return rc;
+  }
+
+  if (argc >= 4 && strcmp(argv[1], "--status") == 0 &&
+      strcmp(argv[2], "-c") == 0) {
+    uint32_t len = (uint32_t)strlen(argv[3]);
+    if (len > MAX_CMD_LEN) {
+      close(fd);
+      return 2;
+    }
+    char mode = 'S';
+    xwrite(fd, &mode, 1);
+    xwrite(fd, &len, sizeof(len));
+    xwrite(fd, argv[3], len);
+    shutdown(fd, SHUT_WR);
+    int rc = read_status_output(fd);
+    close(fd);
+    return rc;
+  }
+
   if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
-    char mode = 'C';
     uint32_t len = (uint32_t)strlen(argv[2]);
+    if (len > MAX_CMD_LEN) {
+      close(fd);
+      return 2;
+    }
+    char mode = 'C';
     xwrite(fd, &mode, 1);
     xwrite(fd, &len, sizeof(len));
     xwrite(fd, argv[2], len);
@@ -179,12 +380,15 @@ static int client_main(int argc, char **argv) {
 
   char mode = 'I';
   xwrite(fd, &mode, 1);
-  int rc = pump_pair(STDIN_FILENO, fd);
+  struct termios saved;
+  int raw = tty_enter_raw(&saved);
+  int rc = pump_tty(STDIN_FILENO, STDOUT_FILENO, fd);
+  tty_restore(&saved, raw);
   close(fd);
   return rc;
 }
 
-static void exec_command_client(int conn, const char *cmd) {
+static void exec_command_client(int conn, const char *cmd, int send_status) {
   pid_t pid = fork();
   if (pid == 0) {
     dup2(conn, STDIN_FILENO);
@@ -198,6 +402,16 @@ static void exec_command_client(int conn, const char *cmd) {
 
   int status = 0;
   while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (send_status) {
+    int code = 1;
+    if (WIFEXITED(status)) {
+      code = WEXITSTATUS(status);
+    } else if (WIFSIGNALED(status)) {
+      code = 128 + WTERMSIG(status);
+    }
+    uint32_t ucode = (uint32_t)code;
+    xwrite(conn, &ucode, sizeof(ucode));
   }
 }
 
@@ -225,6 +439,12 @@ static void exec_interactive_client(int conn) {
     xwrite(conn, msg, sizeof(msg) - 1);
     return;
   }
+
+  struct winsize init_ws;
+  memset(&init_ws, 0, sizeof(init_ws));
+  init_ws.ws_row = 24;
+  init_ws.ws_col = 80;
+  (void)ioctl(master, TIOCSWINSZ, &init_ws);
 
   pid_t pid = fork();
   if (pid == 0) {
@@ -255,15 +475,68 @@ static void exec_interactive_client(int conn) {
   close(master);
 }
 
+static void exec_pty_command(int conn, const char *cmd, uint32_t rows,
+                             uint32_t cols) {
+  char slave_name[128];
+  int master = open_pty_master(slave_name, sizeof(slave_name));
+  if (master < 0) {
+    const char msg[] = "su daemon: failed to open pty\n";
+    xwrite(conn, msg, sizeof(msg) - 1);
+    return;
+  }
+
+  struct winsize ws;
+  memset(&ws, 0, sizeof(ws));
+  ws.ws_row = rows ? (unsigned short)rows : 24;
+  ws.ws_col = cols ? (unsigned short)cols : 80;
+  (void)ioctl(master, TIOCSWINSZ, &ws);
+
+  pid_t pid = fork();
+  if (pid == 0) {
+    setsid();
+    int slave = open(slave_name, O_RDWR | O_NOCTTY);
+    if (slave < 0) {
+      _exit(126);
+    }
+    (void)ioctl(slave, TIOCSCTTY, 0);
+    dup2(slave, STDIN_FILENO);
+    dup2(slave, STDOUT_FILENO);
+    dup2(slave, STDERR_FILENO);
+    if (slave > STDERR_FILENO) {
+      close(slave);
+    }
+    close(master);
+    close(conn);
+    set_root_env();
+    execl("/system/bin/sh", "sh", "-c", cmd, (char *)NULL);
+    _exit(127);
+  }
+
+  pump_pair(conn, master);
+  kill(pid, SIGHUP);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  close(master);
+}
+
 static void serve_one(int conn) {
   char mode = 0;
   if (!read_full(conn, &mode, 1)) {
     return;
   }
 
-  if (mode == 'C') {
+  if (mode == 'C' || mode == 'S' || mode == 'P') {
+    uint32_t rows = 0;
+    uint32_t cols = 0;
+    if (mode == 'P') {
+      if (!read_full(conn, &rows, sizeof(rows)) ||
+          !read_full(conn, &cols, sizeof(cols))) {
+        return;
+      }
+    }
     uint32_t len = 0;
-    if (!read_full(conn, &len, sizeof(len)) || len > 65536) {
+    if (!read_full(conn, &len, sizeof(len)) || len > MAX_CMD_LEN) {
       return;
     }
     char *cmd = calloc(1, (size_t)len + 1);
@@ -274,7 +547,11 @@ static void serve_one(int conn) {
       free(cmd);
       return;
     }
-    exec_command_client(conn, cmd);
+    if (mode == 'P') {
+      exec_pty_command(conn, cmd, rows, cols);
+    } else {
+      exec_command_client(conn, cmd, mode == 'S');
+    }
     free(cmd);
   } else if (mode == 'I') {
     exec_interactive_client(conn);
