@@ -43,6 +43,9 @@ scripts/enable_adb_tcp.sh  当前 root 下设置 persist.adb.tcp.port=5555
 scripts/lib.sh         设备检查 / 进度过滤 / root 检查
 scripts/ionx-su        termux-sudo 兼容 shim（环境/fd/PTY）
 scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx
+scripts/upgrade_su_daemon.sh  Termux 端热升级 su daemon（保留当前 root）
+scripts/upgrade_su_in_shell.sh 设备端 root 升级脚本
+prebuilt/ionx          新 su 客户端/daemon 独立二进制（热升级用）
 usb_watchdog.sh        可选的 USB/adb 掉线自动恢复（在主机跑）
 logs/                  每次运行的完整日志
 ```
@@ -252,6 +255,35 @@ sudo htop
 - termux-sudo 通过 help 输出是否含 `--interactive` 来决定是否给 `-c` 分配
   PTY；shim 故意不列出它，避免包对内部捕获命令也强制 PTY；shim 自己按
   stdin/stdout 是否 TTY 自动开启。
+
+## 从旧 su daemon 热升级（保留当前 root，不重跑 exploit）
+
+如果设备当前已经是旧 build 的 runtime root（`ll_root_child` / payload 还在，
+旧 `~/ionx` 能进 root），可以只换 su daemon，不需要重启或重跑 exploit：
+
+```bash
+cd ~/ghostlock-play3
+git pull
+scripts/upgrade_su_daemon.sh
+scripts/setup_termux_sudo.sh
+sudo htop
+```
+
+`upgrade_su_daemon.sh` 做的是：
+
+- 校验仓库里的 `prebuilt/ionx`（新 PTY 客户端/daemon）；
+- 通过本地 adb 或旧 root shell 把新二进制放到
+  `/data/local/tmp/ionx.new`；
+- 以 root 运行 `scripts/upgrade_su_in_shell.sh`：只识别并停止旧的 root
+  `ionx --daemon*` listener（comm `ionx`、uid 0、cmdline 含 `--daemon`、
+  父进程不是 `ionx`），**不会 kill `ll_root_child`**；
+- 原子替换 `/data/local/tmp/.ionx`，再以 `--daemonize` 启动新 daemon；
+- 用旧客户端的 C 模式验证新 daemon 仍返回 `uid=0(root)`。
+
+之后 `setup_termux_sudo.sh` 会把 `~/ionx` 更新成新客户端并安装 shim/config。
+
+注意：如果旧 `ll_root_child`/daemon 已经不在（设备重启、崩溃或旧 root 失效），
+热升级不适用；先按前面的默认模式重新 root。
 
 ## 进度和“成功”的标志
 
