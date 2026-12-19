@@ -93,6 +93,8 @@ host/probe 目标。
     校验改成 32768 + `VALIDATE_COLLISIONS=4`，初始碰撞扫描和 8 线程
     brute-force 完全不变。这是速度/可靠性折中；如果 fast 校验失败，用默认
     配置再跑。
+  - `--fast` 目前只做了采样折中，还没有完整的真机成功率统计；首次 root 或
+    追求稳定性时请用默认配置，不要用 `--fast`。
   - 不建议把 `IONSTACK_KS_THREADS` 调到 16+（超过 8 核只会抢占，且不影响
     串行的计时扫描）；更激进地降低 `IONSTACK_KS_SCAN_LIMIT` /
     `IONSTACK_KS_FAST_MATCH`/`IONSTACK_KS_MULTIPLE` 会降低碰撞和 early-stop
