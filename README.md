@@ -361,8 +361,9 @@ tail -f ~/swap-activate.log
 
 - 当前设备已有 6 GiB 的 `/data/swapfile`，脚本会原样复用；直接 `swapon`
   成功时不会动它。
-- 如果文件不存在，默认按 `SWAP_SIZE_MB=2048` 创建；要 6 GiB 可先手动
-  `SWAP_SIZE_MB=6144` 或沿用已有文件。
+- 如果文件不存在，默认按 `SWAP_SIZE_MB=6144`（6 GiB）创建，并在创建
+  过程中每 2 秒输出一次写入进度；watcher 会把这些输出同时写到终端和
+  `~/swap-activate.log`。
 - 这是运行时 root：设备重启后 watcher 会继续等待，直到重新执行 exploit
   获得 root 后才会把 swapfile 激活；zram0 仍由系统启动时配置。
 - watcher 依赖新版 `~/ionx` 的 `--status`；如果 `~/ionx` 还是旧客户端，

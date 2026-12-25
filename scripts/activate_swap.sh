@@ -6,6 +6,7 @@
 # tmux service: it waits until the exploit root exists, runs the root-side
 # setup_swap.sh, then stays alive and rechecks the swap state.
 set -u
+set -o pipefail
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 IONX=${IONX:-$HOME/ionx}
@@ -40,15 +41,18 @@ while true; do
   fi
 
   if [ "$root" = 1 ]; then
-    if out=$(timeout 120 "$IONX" --status -c "sh '$ROOT_SCRIPT'" 2>&1); then
+    # Stream the root-side output (including dd progress) to both the
+    # terminal and the log instead of capturing it silently.
+    if timeout 600 "$IONX" --status -c "sh '$ROOT_SCRIPT'" 2>&1 | tee -a "$LOG"; then
       if [ "$active" = 0 ]; then
         log "traditional swap active"
       fi
       active=1
       failing=0
     else
+      rc=${PIPESTATUS[0]}
       if [ "$active" = 1 ] || [ "$failing" = 0 ]; then
-        log "swap setup failed: $out"
+        log "swap setup failed (rc=$rc)"
         failing=1
       fi
       active=0

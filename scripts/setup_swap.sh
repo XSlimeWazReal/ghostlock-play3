@@ -12,7 +12,7 @@ PATH="$PREFIX/bin:/system/bin:$PATH"
 export PATH
 
 SWAPFILE=${SWAPFILE:-/data/swapfile}
-SWAP_SIZE_MB=${SWAP_SIZE_MB:-2048}
+SWAP_SIZE_MB=${SWAP_SIZE_MB:-6144}
 LOCK=/data/local/tmp/ionx-swap.lock
 
 if [ "$(id -u)" != 0 ]; then
@@ -49,7 +49,24 @@ fi
 
 if [ ! -f "$SWAPFILE" ]; then
   echo "setup_swap: creating $SWAPFILE (${SWAP_SIZE_MB} MiB)"
-  dd if=/dev/zero of="$SWAPFILE" bs=1M count="$SWAP_SIZE_MB" || exit 1
+  dd if=/dev/zero of="$SWAPFILE" bs=1M count="$SWAP_SIZE_MB" &
+  dd_pid=$!
+  while kill -0 "$dd_pid" 2>/dev/null; do
+    if [ -f "$SWAPFILE" ]; then
+      cur_bytes=$(ls -ln "$SWAPFILE" 2>/dev/null | awk '{print $5}')
+      case "$cur_bytes" in
+        ''|*[!0-9]*) ;;
+        *)
+          cur_mb=$((cur_bytes / 1048576))
+          pct=$((cur_mb * 100 / SWAP_SIZE_MB))
+          echo "setup_swap: ${cur_mb}/${SWAP_SIZE_MB} MiB (${pct}%)"
+          ;;
+      esac
+    fi
+    sleep 2
+  done
+  wait "$dd_pid" || exit 1
+  echo "setup_swap: created $SWAPFILE (${SWAP_SIZE_MB} MiB)"
   chmod 600 "$SWAPFILE" || exit 1
 fi
 
