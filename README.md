@@ -94,8 +94,7 @@ host/probe 目标。
   多次 attempt 顺序执行、对时序敏感，不能并发跑多个 attempt。
 - 安全可调的主要是采样量：
   - 默认（已验证）配置：初始碰撞扫描 65536、brute-force 8 线程、fresh-set
-    校验 65536、`IONSTACK_KS_VALIDATE_COLLISIONS=8`、
-    `IONSTACK_KS_CORRELATE_TOP=32`、`IONSTACK_KS_FAST_MATCH=20`；
+    校验 65536、`IONSTACK_KS_VALIDATE_COLLISIONS=8`；
   - `scripts/run_usb.sh --fast` / `run_termux.sh --fast`：只把 fresh-set
     校验改成 32768 + `VALIDATE_COLLISIONS=4`，初始碰撞扫描和 8 线程
     brute-force 完全不变。这是速度/可靠性折中；如果 fast 校验失败，用默认
@@ -106,13 +105,6 @@ host/probe 目标。
     串行的计时扫描）；更激进地降低 `IONSTACK_KS_SCAN_LIMIT` /
     `IONSTACK_KS_FAST_MATCH`/`IONSTACK_KS_MULTIPLE` 会降低碰撞和 early-stop
     的可靠性。
-- 采样调优（默认值保持已验证的 128 次 / 取最低 8 个）：
-  - `IONSTACK_KS_CORRELATE_TOP=32`（默认 64）：brute-force 每个候选的
-    hash 次数约减半，真实碰撞（~1200+）仍在 top 列表里，噪声地址减少；
-  - `IONSTACK_KS_FAST_MATCH=20`（默认 24）：匹配数 ≥20 的候选提前结束
-    brute-force；错误候选达到 20 个匹配的概率极低，且还有 fresh-set 校验；
-  - `IONSTACK_KS_REPEAT=64` / `IONSTACK_KS_AVERAGE=4`：把每次计时扫描的
-    采样减半，约省 40–50% 的扫描时间；噪声变大，需要真机验证，默认不改。
 - 进度行现在带 `[HH:MM:SS]` 时间戳，可以直接看每一段之间的间隔；完整原始
   日志仍在 `logs/`。
 
