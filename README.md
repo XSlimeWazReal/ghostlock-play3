@@ -113,6 +113,9 @@ host/probe 目标。
     brute-force；错误候选达到 20 个匹配的概率极低，且还有 fresh-set 校验；
   - `IONSTACK_KS_REPEAT=64` / `IONSTACK_KS_AVERAGE=4`：把每次计时扫描的
     采样减半，约省 40–50% 的扫描时间；噪声变大，需要真机验证，默认不改。
+  - `run_termux.sh` / `run_usb.sh` 会把上面这些 `IONSTACK_KS_*` 数字环境
+    变量转发到设备端，例如：
+    `IONSTACK_KS_REPEAT=64 IONSTACK_KS_AVERAGE=4 scripts/run_termux.sh`。
 - 进度行现在带 `[HH:MM:SS]` 时间戳，可以直接看每一段之间的间隔；完整原始
   日志仍在 `logs/`。
 
