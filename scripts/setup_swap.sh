@@ -21,10 +21,16 @@ if [ "$(id -u)" != 0 ]; then
 fi
 
 # Serialize concurrent setup attempts (watcher retries, manual runs, etc.).
-exec 9>"$LOCK" || { echo "setup_swap: cannot open $LOCK" >&2; exit 1; }
-if ! flock -w 10 9; then
-  echo "setup_swap: another setup is still running" >&2
-  exit 1
+# Do not rely on an inherited fd here: the ionx root daemon may close fds
+# above 2, which made `flock 9` fail with "Bad file descriptor".  Instead,
+# let flock open the lock path itself and re-exec this script under it.
+if [ "${SETUP_SWAP_LOCKED:-0}" != "1" ]; then
+  SETUP_SWAP_LOCKED=1 flock -w 10 -E 75 "$LOCK" sh "$0"
+  rc=$?
+  if [ "$rc" = 75 ]; then
+    echo "setup_swap: another setup is still running" >&2
+  fi
+  exit "$rc"
 fi
 
 active=0
