@@ -63,28 +63,16 @@ run_and_check_root() {
   local log_prefix="$1"
   local mode="${2:-default}"
   local log_dir="$ROOT_DIR/logs"
-  local log_file rc ok out i v env_prefix=""
+  local log_file rc ok out i
   case "$mode" in
     default|fast) ;;
     *) die "invalid mode: $mode" ;;
   esac
-  # Optional numeric tuning forwarded to the device shell, e.g.:
-  #   IONSTACK_KS_REPEAT=64 IONSTACK_KS_AVERAGE=4 scripts/run_termux.sh
-  for v in IONSTACK_KS_REPEAT IONSTACK_KS_AVERAGE IONSTACK_KS_CORRELATE_TOP \
-           IONSTACK_KS_FAST_MATCH IONSTACK_KS_VALIDATE_SCAN_LIMIT \
-           IONSTACK_KS_VALIDATE_COLLISIONS; do
-    if [ -n "${!v:-}" ]; then
-      case "${!v}" in
-        *[!0-9]*) die "invalid numeric value for $v: ${!v}" ;;
-      esac
-      env_prefix+="$v=${!v} "
-    fi
-  done
   mkdir -p "$log_dir"
   log_file="$log_dir/${log_prefix}-$(date +%Y%m%d-%H%M%S).log"
   echo "[run] starting fops exploit (mode=$mode); full log: $log_file"
   set +e
-  "${ADB_CMD[@]}" shell "${env_prefix}sh /data/local/tmp/run_in_shell.sh $mode" 2>&1 \
+  "${ADB_CMD[@]}" shell "sh /data/local/tmp/run_in_shell.sh $mode" 2>&1 \
     | tee "$log_file" \
     | grep --line-buffered -E "$PROGRESS_RE" \
     | while IFS= read -r line; do printf '[%s] %s\n' "$(date +%H:%M:%S)" "$line"; done
