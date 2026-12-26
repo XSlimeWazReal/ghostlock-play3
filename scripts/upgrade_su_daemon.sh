@@ -1,101 +1,72 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 yoyicue
-#
-# Hot-upgrade the su daemon/client while the old runtime root is still active.
-# It does not reboot or rerun the exploit and never touches ll_root_child.
-#
-# Run in Termux:
-#   scripts/upgrade_su_daemon.sh
-# Then:
-#   scripts/setup_termux_sudo.sh
+# Thin wrapper: hot-upgrade the ionx-core su daemon without touching runtime root
+# (delegates daemon binary restart to ionx-core's upgrade_su_daemon.sh).
 set -euo pipefail
-
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-NEW_SRC="$ROOT_DIR/prebuilt/ionx"
-ROOT_SCRIPT="$ROOT_DIR/scripts/upgrade_su_in_shell.sh"
-IONX="$HOME/ionx"
-TARGET=${ADB_TARGET:-localhost:5555}
+SUB="$ROOT_DIR/vendor/ionx-core/scripts/upgrade_su_daemon.sh"
+[ -f "$SUB" ] || { echo "error: missing $SUB (run: git submodule update --init vendor/ionx-core)" >&2; exit 1; }
 
-[ -x "$NEW_SRC" ] || { echo "error: missing executable $NEW_SRC" >&2; exit 1; }
-[ -r "$ROOT_SCRIPT" ] || { echo "error: missing $ROOT_SCRIPT" >&2; exit 1; }
-
-new_ver=$("$NEW_SRC" --version 2>/dev/null || true)
-if [ "$new_ver" != "ionx-pty" ]; then
-  echo "error: prebuilt/ionx is not the expected PTY build (version='$new_ver')" >&2
-  exit 1
-fi
-
-adb_device() {
-  if command -v adb >/dev/null 2>&1; then
-    adb connect "$TARGET" >/dev/null 2>&1 || true
-    if adb -s "$TARGET" get-state 2>/dev/null | grep -qx device; then
-      return 0
-    fi
+NEW_SRC="${SU_BIN:-}"
+if [ -z "$NEW_SRC" ]; then
+  if [ -x "$ROOT_DIR/build/su_daemon_aarch64_pie" ]; then
+    NEW_SRC="$ROOT_DIR/build/su_daemon_aarch64_pie"
+  else
+    NEW_SRC="$ROOT_DIR/prebuilt/ionx"
   fi
-  return 1
-}
+fi
+[ -x "$NEW_SRC" ] || { echo "error: missing new daemon binary $NEW_SRC (run scripts/build.sh first)" >&2; exit 1; }
+
+STAGE_BIN=/data/local/tmp/ionx.new
+STAGE_SH=/data/local/tmp/upgrade_su_core.sh
+TARGET=/data/local/tmp/.ionx
+SOCK=/data/local/tmp/.ionxsock
 
 run_root() {
-  local cmd=$1
-  local out
-  if [ -x "$IONX" ]; then
-    if out=$("$IONX" -c "$cmd" 2>&1); then
+  local cmd=$1 out client
+  for client in "$HOME/ionx" /data/local/tmp/.ionx; do
+    if [ -x "$client" ] && out=$("$client" --status -c "$cmd" 2>&1); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+  done
+  if command -v adb >/dev/null 2>&1; then
+    local target=${ADB_TARGET:-localhost:5555}
+    adb connect "$target" >/dev/null 2>&1 || true
+    if out=$(adb -s "$target" shell "/data/local/tmp/.ionx --status -c \"$cmd\"" 2>&1); then
       printf '%s\n' "$out"
       return 0
     fi
   fi
-  if adb_device; then
-    out=$(adb -s "$TARGET" shell "/data/local/tmp/.ionx -c \"$cmd\"" 2>&1) || return 1
-    printf '%s\n' "$out"
-    return 0
-  fi
   return 1
 }
 
-root_id=$(run_root "id" || true)
-case "$root_id" in
+id_out=$(run_root "id" || true)
+case "$id_out" in
   *"uid=0(root)"*) ;;
-  *) echo "error: current root daemon is not reachable (output: $root_id)" >&2; exit 1;;
+  *) echo "error: current root daemon is not reachable (output: $id_out)" >&2; exit 1 ;;
 esac
 
-if adb_device; then
-  adb -s "$TARGET" push "$NEW_SRC" /data/local/tmp/ionx.new >/dev/null
-  adb -s "$TARGET" shell chmod 755 /data/local/tmp/ionx.new >/dev/null
-else
-  push_out=$(run_root "cp '$NEW_SRC' /data/local/tmp/ionx.new && chmod 755 /data/local/tmp/ionx.new && echo IONX_PUSH_OK" || true)
-  case "$push_out" in
-    *IONX_PUSH_OK*) ;;
-    *) echo "error: failed to copy new binary into /data/local/tmp: $push_out" >&2; exit 1;;
-  esac
-fi
-
-check_out=$(run_root "test -x /data/local/tmp/ionx.new && echo IONX_NEW_OK" || true)
-case "$check_out" in
-  *IONX_NEW_OK*) ;;
-  *) echo "error: /data/local/tmp/ionx.new is missing" >&2; exit 1;;
+stage_cmd="cp '$NEW_SRC' '$STAGE_BIN' && chmod 755 '$STAGE_BIN' && cp '$SUB' '$STAGE_SH' && chmod 755 '$STAGE_SH'"
+out=$(run_root "$stage_cmd && echo STAGE_OK" || true)
+case "$out" in
+  *STAGE_OK*) ;;
+  *) echo "error: failed to stage binary/script in /data/local/tmp: $out" >&2; exit 1 ;;
 esac
 
-upgrade_out=$(run_root "sh '$ROOT_SCRIPT'" || true)
-printf '%s\n' "$upgrade_out"
-case "$upgrade_out" in
+up_out=$(run_root "sh '$STAGE_SH' --new '$STAGE_BIN' --target '$TARGET' --socket '$SOCK'" || true)
+printf '%s\n' "$up_out"
+case "$up_out" in
   *SU_UPGRADE_OK*) ;;
-  *) echo "error: upgrade did not report SU_UPGRADE_OK" >&2; exit 1;;
+  *) echo "error: upgrade did not report SU_UPGRADE_OK" >&2; exit 1 ;;
 esac
 
-# The old client's C mode is still supported by the new daemon; this also
-# avoids relying on the new client until setup_termux_sudo.sh updates ~/ionx.
-for i in 1 2 3 4 5; do
-  sleep 1
-  id_out=$(run_root "id" || true)
-  case "$id_out" in
-    *"uid=0(root)"*) break;;
-  esac
-  if [ "$i" = 5 ]; then
-    echo "error: new daemon not serving root after upgrade: $id_out" >&2
-    exit 1
-  fi
-done
+# Refresh ~/ionx client to the updated client binary (atomic rename).
+tmp="$HOME/ionx.new.$$"
+refresh_cmd="cp '$TARGET' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 755 '$tmp' && mv -f '$tmp' '$HOME/ionx'"
+run_root "$refresh_cmd" >/dev/null || true
+rm -f "$STAGE_SH" 2>/dev/null || true
 
-echo "[upgrade] su daemon/client upgraded; runtime root payload untouched"
+echo "[upgrade] su daemon/client (ionx-core) upgraded; runtime root payload untouched"
 echo "[upgrade] now run: scripts/setup_termux_sudo.sh"

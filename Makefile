@@ -9,6 +9,7 @@ HOST_CC ?= clang
 HOST_OS := $(shell uname -s)
 NDK_HOST_TAG ?= $(if $(filter Darwin,$(HOST_OS)),darwin-x86_64,linux-x86_64)
 DEFAULT_NDK_ROOTS := \
+  /opt/android-ndk \
   /opt/homebrew/share/android-ndk \
   $(HOME)/android-ndk-cache/android-ndk-r29 \
   $(wildcard /opt/homebrew/Caskroom/android-ndk/*/AndroidNDK*.app/Contents/NDK)
@@ -80,8 +81,15 @@ $(TARGET_BIN): src/device/ionstack_perf_target.c | $(BUILD)
 $(PROBE_BIN): src/trigger/cve_2026_43499_chainwalk_probe.c | $(BUILD)
 	$(TARGET32_CC) -O2 -Wall -Wextra -pthread $< -o $@
 
-$(SU_BIN): tools/su_daemon.c | $(BUILD)
-	$(TARGET64_CC) $(TARGET_CFLAGS) $< -o $@
+IONX_CORE_DIR ?= vendor/ionx-core
+IONX_CORE_SRC := $(IONX_CORE_DIR)/src/ionx_core.c
+IONX_CORE_SOCK := /data/local/tmp/.ionxsock
+
+$(IONX_CORE_SRC):
+	git submodule update --init vendor/ionx-core
+
+$(SU_BIN): $(IONX_CORE_SRC) | $(BUILD)
+	$(TARGET64_CC) $(TARGET_CFLAGS) -DIONX_DEFAULT_SOCK='"$(IONX_CORE_SOCK)"' $(IONX_CORE_SRC) -o $@
 
 $(PRELOAD_BIN): $(EXPLOIT_SRCS) $(SU_BIN) src/exploit/common.h \
                 src/exploit/offset.h src/exploit/kernelsnitch/*.h | $(BUILD)

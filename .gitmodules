@@ -1,0 +1,3 @@
+[submodule "vendor/ionx-core"]
+	path = vendor/ionx-core
+	url = https://github.com/XSlimeWazReal/ionx-core.git

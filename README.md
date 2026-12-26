@@ -23,8 +23,8 @@ HONOR/ASK-AL00x/HWASK-H:10/HONORASK-AL00x/103.0.0.168C00:user/release-keys
   enforcing 变量；`getenforce` 仍显示 `Enforcing` 是正常的）；
 - HKIP：root child 先只拿 `cap_effective=0xc0`，自己走 `setgid(0)`/`setuid(0)`
   让 `commit_creds` 更新 HKIP 的 per-PID root 位，父进程再补全 caps；
-- 嵌入式 su 写到 `/data/local/tmp/.ionx`，daemon 监听
-  `/data/local/tmp/.ionxsock`（0666）。
+- 嵌入式 su（由 `ionx-core` 编译提供）写到 `/data/local/tmp/.ionx`，daemon 监听
+  `/data/local/tmp/.ionxsock`（0666，协议向后兼容 ionx）。
 
 `PORT_4.14.md`、`PROGRESS_*.md` 是更早的移植记录，部分内容已过时；当前可直接
 使用的配置在 `scripts/run_in_shell.sh` 中。
@@ -34,26 +34,40 @@ HONOR/ASK-AL00x/HWASK-H:10/HONORASK-AL00x/103.0.0.168C00:user/release-keys
 ```
 src/exploit/           exploit 源码（slide/fops/root/su_blob 等）
 src/device/            ionstack_perf_target 目标程序
-tools/su_daemon.c      嵌入式 su client/daemon 源码
+vendor/ionx-core       ionx-core（git submodule）：su daemon/client 与相关脚本源码
 scripts/build.sh       构建 preload .so + target + su blob
 scripts/run_in_shell.sh 在设备上以 shell（uid 2000）身份执行
 scripts/run_usb.sh     主机端 USB 运行 + 实时进度过滤
 scripts/run_termux.sh  Termux 端运行（走本地 adb shell）
 scripts/enable_adb_tcp.sh  当前 root 下设置 persist.adb.tcp.port=5555
 scripts/lib.sh         设备检查 / 进度过滤 / root 检查
-scripts/ionx-su        termux-sudo 兼容 shim（环境/fd/PTY）
-scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx
-scripts/setup_termux_su.sh    Termux 端把普通 su 接到 ionx-su
-scripts/setup_swap.sh         root 侧幂等启用 /data/swapfile
-scripts/activate_swap.sh      Termux 侧 watcher（可挂 tmux service）
-scripts/upgrade_su_daemon.sh  Termux 端热升级 su daemon（保留当前 root）
-scripts/upgrade_su_in_shell.sh 设备端 root 升级脚本
+scripts/ionx-su        termux-sudo 兼容 shim（薄包装，委托 vendor/ionx-core）
+scripts/setup_termux_sudo.sh  Termux 端安装 sudo 集成并更新 ~/ionx（委托 ionx-core）
+scripts/setup_termux_su.sh    Termux 端把普通 su 接到 ionx-su（薄包装委托 ionx-core）
+scripts/setup_swap.sh         root 侧幂等启用 /data/swapfile（薄包装委托 ionx-core）
+scripts/activate_swap.sh      Termux 侧 watcher（可挂 tmux service，委托 ionx-core）
+scripts/upgrade_su_daemon.sh  Termux 端热升级 su daemon（委托 ionx-core 热升级脚本）
 prebuilt/ionx          新 su 客户端/daemon 独立二进制（热升级用）
 usb_watchdog.sh        可选的 USB/adb 掉线自动恢复（在主机跑）
 logs/                  每次运行的完整日志
 ```
 
 ## 构建
+
+su daemon/client 组件不再内置于本仓库源码，而是依赖 **`ionx-core`**（作为 git
+submodule 放在 `vendor/ionx-core`）：`Makefile` 从 `vendor/ionx-core/src/ionx_core.c`
+编译出 `build/su_daemon_aarch64_pie`，并通过 `-DIONX_DEFAULT_SOCK` 保持默认监听
+`/data/local/tmp/.ionxsock` 不变；`ionx-su`、sudo/su 集成、热升级和 swap 等脚本也
+统一委托给 `vendor/ionx-core/scripts/` 中对应的脚本。
+
+克隆时请带上 submodule（若忘记加 `--recursive`，Makefile 在构建时也会自动执行
+`git submodule update --init vendor/ionx-core`，或手动运行一次该命令）：
+
+```bash
+git clone --recursive https://github.com/XSlimeWazReal/ghostlock-play3.git
+# 或在已有仓库中：
+git submodule update --init vendor/ionx-core
+```
 
 需要 Linux、bash、make、Android NDK（API 35）。默认 NDK 路径是
 `/opt/android-ndk`，可用 `NDK_ROOT` 覆盖。
@@ -233,14 +247,13 @@ sudo id
 sudo htop
 ```
 
-`setup_termux_sudo.sh` 会：
+`setup_termux_sudo.sh`（薄包装调用 `vendor/ionx-core/scripts/setup_termux_sudo.sh`）会：
 
-- 通过当前 root daemon 把 `/data/local/tmp/.ionx`（新客户端）复制成 `~/ionx`；
-- 安装 `~/.local/bin/ionx-su`；
+- 如果 `/data/local/tmp/.ionx` 存在，通过当前 root daemon 把它复制成 `~/ionx`（可用 `SKIP_IONX_UPDATE=1` 跳过）；
+- 安装 `~/.local/bin/ionx-su`（实际 shim 来自 `ionx-core`）并写 `~/.config/ionx-su.env` 指定客户端路径；
 - 在 `~/.config/sudo/sudo.config` 设置
   `SUDO__SU_PATH="$HOME/.local/bin/ionx-su"` 和
-  `SUDO__SU_SKIP_OPTIONS_CHECK=1`；如果已有 config 会先备份，若已有
-  `SUDO__SU_PATH` 则只警告、不覆盖。
+  `SUDO__SU_SKIP_OPTIONS_CHECK=1`（修改前会先备份已有 config）。
 
 实现说明：
 
@@ -309,18 +322,14 @@ scripts/setup_termux_sudo.sh
 sudo htop
 ```
 
-`upgrade_su_daemon.sh` 做的是：
+`upgrade_su_daemon.sh`（薄包装调用 `vendor/ionx-core/scripts/upgrade_su_daemon.sh`）做的是：
 
-- 校验仓库里的 `prebuilt/ionx`（新 PTY 客户端/daemon）；
-- 通过本地 adb 或旧 root shell 把新二进制放到
-  `/data/local/tmp/ionx.new`；
-- 以 root 运行 `scripts/upgrade_su_in_shell.sh`：从本次升级命令自己的进程
-  祖先链里找到 per-connection 的 `ionx` 子进程，并停止它的父进程（即当前
-  daemon listener）；**不会按 cmdline 猜，也不会 kill `ll_root_child`**；
-- 原子替换 `/data/local/tmp/.ionx`，再以 `--daemonize` 启动新 daemon；
-- 用旧客户端的 C 模式验证新 daemon 仍返回 `uid=0(root)`。
-
-之后 `setup_termux_sudo.sh` 会把 `~/ionx` 更新成新客户端并安装 shim/config。
+- 选择新 daemon 二进制（优先 `build/su_daemon_aarch64_pie`，其次 `prebuilt/ionx`，或用 `SU_BIN` 指定）；
+- 通过当前可用的 root 客户端（`~/ionx` 或 `/data/local/tmp/.ionx`，或 adb 回退）把新二进制和热升级脚本
+  放入 `/data/local/tmp`（Termux 普通用户本身不能写该目录）；
+- 以 root 运行 `ionx-core` 的热升级脚本：原子替换 `/data/local/tmp/.ionx`，通过 socket `'Q'`/pidfile/`/proc/<pid>/exe`
+  精确停止旧 daemon listener 并以相同 socket 重新拉起；**不会误杀 `ll_root_child`**，也不依赖进程名猜测祖先链；
+- 用 `--ping` 健康检查确认新 daemon 就绪，并把 `~/ionx` 客户端也同步为新版本。
 
 注意：如果旧 `ll_root_child`/daemon 已经不在（设备重启、崩溃或旧 root 失效），
 热升级不适用；先按前面的默认模式重新 root。
@@ -450,7 +459,9 @@ root 完成后 adb shell 能正常返回，而 payload holder 继续存活。
 
 ## License / provenance
 
-本仓库保留原有 `LICENSE`（GPL-3.0）和 `NOTICE`：`src/exploit/` 与
-`tools/su_daemon.c` 保留 Apache-2.0 来源和声明，组合工作按
-GPL-3.0-or-later 分发。新增脚本/文档遵循同一组合工作的许可；请保留现有
-SPDX 头和原作者/来源署名。
+本仓库保留原有 `LICENSE`（GPL-3.0）和 `NOTICE`：`src/exploit/` 保留 Apache-2.0
+来源和声明，组合工作按 GPL-3.0-or-later 分发。su daemon/client 与相关脚本现在由
+外部依赖 `ionx-core`（`vendor/ionx-core` submodule）提供：其 `src/ionx_core.c` 以
+Apache-2.0 授权（衍生自本仓库原 `tools/su_daemon.c`），收编的 shell 脚本保留
+GPL-3.0-or-later 授权；具体许可见 `ionx-core` 仓库内的 `LICENSE`、`NOTICE` 与
+`licenses/`。
